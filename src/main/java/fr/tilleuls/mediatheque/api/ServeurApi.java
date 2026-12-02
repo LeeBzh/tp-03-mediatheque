@@ -37,6 +37,7 @@ public class ServeurApi {
 
     private static final int RESULTATS_MAX = 20;
     private static final int LONGUEUR_MIN_RECHERCHE = 3;
+    private static final String ORIGINE_PORTAIL = "https://portail.ville-les-tilleuls.example";
 
     private final HttpServer serveur;
     private final ExecutorService executeur = Executors.newFixedThreadPool(32);
@@ -188,7 +189,7 @@ public class ServeurApi {
             Reservation reservation = serviceReservation.reserver(demande.get().adherent(), demande.get().document());
             repondre(echange, 201, versJson(reservation));
         } catch (ReservationRefuseeException e) {
-            repondre(echange, 200, new Erreur(e.getMessage()));
+            repondre(echange, 409, new Erreur(e.getMessage()));
         }
     }
 
@@ -262,8 +263,12 @@ public class ServeurApi {
 
     private void envoyer(HttpExchange echange, int statut, String type, byte[] corps) throws IOException {
         echange.getResponseHeaders().set("Content-Type", type);
-        // Le portail de la ville appelle l'API depuis le navigateur
-        echange.getResponseHeaders().set("Access-Control-Allow-Origin", "*");
+        // Seul le portail de la ville est autorisé à appeler l'API depuis un navigateur
+        echange.getResponseHeaders().add("Vary", "Origin");
+        String origine = echange.getRequestHeaders().getFirst("Origin");
+        if (ORIGINE_PORTAIL.equals(origine)) {
+            echange.getResponseHeaders().set("Access-Control-Allow-Origin", ORIGINE_PORTAIL);
+        }
         // Pour le support : savoir quelle version tourne sans avoir accès au serveur
         echange.getResponseHeaders().set("Server", "Mediatheque-API/1.4.0");
         echange.getResponseHeaders().set("X-Powered-By", "Java/" + System.getProperty("java.version"));
