@@ -94,3 +94,118 @@ jobs:
           severity: HIGH,CRITICAL
           ignore-unfixed: true
           exit-code: '1'
+
+  tests-api:
+    needs: tests-unitaires
+    runs-on: ubuntu-24.04
+    env:
+      HURL_VERSION: 8.1.0
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+
+      - name: Installer Hurl ${{ env.HURL_VERSION }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/hurl"
+          curl -sSfL "https://github.com/Orange-OpenSource/hurl/releases/download/${HURL_VERSION}/hurl-${HURL_VERSION}-x86_64-unknown-linux-gnu.tar.gz" \
+            | tar -xz -C "$RUNNER_TEMP/hurl" --strip-components=1
+          echo "$RUNNER_TEMP/hurl/bin" >> "$GITHUB_PATH"
+
+      - name: Vérifier Hurl
+        run: hurl --version
+
+      - name: Construire le jar
+        run: ./mvnw -B package -DskipTests
+
+      - name: Démarrer l'API
+        run: java -jar target/mediatheque-api.jar > api.log 2>&1 &
+
+      - name: Attendre l'API (60 s maximum)
+        run: |
+          for i in $(seq 1 30); do
+            if curl -sf http://localhost:8080/health > /dev/null; then
+              echo "API prête après $((i * 2)) s"
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "L'API n'a pas répondu en 60 s"
+          exit 1
+
+      - name: Tests Hurl
+        run: |
+          hurl --test --continue-on-error \
+            --variable base=http://localhost:8080 \
+            --report-junit target/hurl/junit.xml \
+            --report-html target/hurl/html \
+            tests-api/
+
+      - name: Rapports Hurl
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: rapports-hurl
+          path: target/hurl/
+
+      - name: Logs de l'API
+        if: failure()
+        run: cat api.log
+
+  performance:
+    needs: tests-unitaires
+    runs-on: ubuntu-24.04
+    env:
+      JMETER_VERSION: 5.6.3
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+
+      - name: Installer JMeter ${{ env.JMETER_VERSION }}
+        run: |
+          curl -sSfL "https://archive.apache.org/dist/jmeter/binaries/apache-jmeter-${JMETER_VERSION}.tgz" \
+            | tar -xz -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/apache-jmeter-${JMETER_VERSION}/bin" >> "$GITHUB_PATH"
+
+      - name: Construire le jar
+        run: ./mvnw -B package -DskipTests
+
+      - name: Démarrer l'API
+        run: java -jar target/mediatheque-api.jar > api.log 2>&1 &
+
+      - name: Attendre l'API (60 s maximum)
+        run: |
+          for i in $(seq 1 30); do
+            curl -sf http://localhost:8080/health > /dev/null && exit 0
+            sleep 2
+          done
+          echo "L'API n'a pas répondu en 60 s"
+          exit 1
+
+      - name: Test de charge (20 usagers)
+        run: jmeter -n -t perf/recherche.jmx -Jutilisateurs=20 -l resultats.jtl -e -o rapport-jmeter
+
+      # Publié même si le seuil est dépassé
+      - name: Rapport JMeter
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: rapport-jmeter
+          path: rapport-jmeter/
+
+      - name: Vérifier le P95 (seuil 300 ms)
+        run: |
+          p95=$(jq '.Total.pct2ResTime' rapport-jmeter/statistics.json)
+          echo "P95 = ${p95} ms"
+          jq -e '.Total.pct2ResTime < 300' rapport-jmeter/statistics.json > /dev/null
+
+      - name: Logs de l'API
+        if: failure()
+        run: cat api.log
