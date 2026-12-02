@@ -85,3 +85,12 @@ Origin: https://site-quelconque.example
 HTTP 200
 [Asserts]
 header "Access-Control-Allow-Origin" not exists
+
+# Performance : un titre absent du catalogue répond en moins de 300 ms
+GET {{base}}/api/documents
+[QueryStringParams]
+titre: germinal
+HTTP 200
+[Asserts]
+jsonpath "$" count == 0
+duration < 300
